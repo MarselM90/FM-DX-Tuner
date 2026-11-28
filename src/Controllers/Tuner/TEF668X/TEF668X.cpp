@@ -15,7 +15,7 @@
  */
 
 #include <Arduino.h>
-#ifdef ARDUINO_ARCH_AVR
+#if defined(ARDUINO_ARCH_AVR) || defined(ARDUINO_ARCH_STM32)
 #include <avr/pgmspace.h>
 #else
 #include <pgmspace.h>
@@ -26,7 +26,11 @@
 #include "Lithio.hpp"
 #include "Lithio_V101_p119.hpp"
 #include "Lithio_V102_p224.hpp"
+#if TUNER_TEF668X_PATCH_V205_P514
+#include "Lithio_V205_p514.hpp"
+#else
 #include "Lithio_V205_p512.hpp"
+#endif
 #include "../Common/Bandwidth.hpp"
 #include "../../../Utils/Utils.hpp"
 #include "../../../../ConfigTEF668X.hpp"
@@ -55,6 +59,8 @@ TEF668X::start()
     }
 
     this->readVersion();
+    this->minVhfFreq = 65000;
+    this->patchName = "rom";
 
     i2c.writeConfig(LITHIO_RESET);
     delay(5);
@@ -85,6 +91,15 @@ TEF668X::start()
     {
         i2c.writeConfig(LITHIO_CONFIG);
         i2c.writeConfig(this->fmsi ? LITHIO_CONFIG_FMSI : LITHIO_CONFIG_STEREO);
+
+        if (this->version >= 205)
+        {
+            /* V205-only parameters: never send on V102 */
+            i2c.write(MODULE_FM, FM_Set_NoiseBlanker_Options, 4, 225, 112, 250, 225);
+            i2c.write(MODULE_FM, FM_Set_HighCut_Options, 1, 1);
+        }
+
+        this->resetDspDefaults();
 
         i2c.write(MODULE_APPL, APPL_Set_OperationMode, 1, 0);
         delay(32);
@@ -166,6 +181,9 @@ TEF668X::resetQuality()
     this->rssi.reset();
     this->cci.reset();
     this->bw.reset();
+    this->usn.reset();
+    this->freqOffset.reset();
+    this->mod.reset();
 }
 
 void
@@ -188,6 +206,14 @@ TEF668X::setMode(Mode value)
             this->step = 10;
             this->frequency = constrain(this->frequency, this->minVhfFreq, this->maxVhfFreq);
             i2c.write(MODULE_FM, FM_Tune_To, 2, modePreset, this->frequency / 10);
+            if (this->rfAgcStart != 920)
+            {
+                i2c.write(MODULE_FM, FM_Set_RFAGC, 2, this->rfAgcStart, 0);
+            }
+            if (this->pacsModBoost != 950)
+            {
+                i2c.write(MODULE_FM, FM_Set_Bandwidth_Options, 1, this->pacsModBoost);
+            }
             break;
 
         case MODE_AM:
@@ -270,10 +296,11 @@ TEF668X::setFrequency(uint32_t  value,
         return false;
     }
 
-    if (this->alignment != 0)
-    {
-        this->setAlignment(0);
-    }
+    // Preserving user-selected ATT across frequency changes (Extreme DX Mod)
+    // if (this->alignment != 0)
+    // {
+    //     this->setAlignment(0);
+    // }
 
     return true;
 }
@@ -299,20 +326,16 @@ TEF668X::setBandwidth(uint32_t value)
     }
     else if (this->mode == MODE_FM)
     {
-        const uint16_t controlSensitivity = 100;
-        const uint16_t lowLevelSensitivity = 100;
-        const uint16_t minBandwidth = 56;
-        const uint16_t nominalBandwidth = 236;
-        const uint16_t controlAttack = 300;
+        constexpr uint16_t minBandwidth = 56;
 
         i2c.write(MODULE_FM, FM_Set_Bandwidth, 7,
                   mode,
                   bandwidth * 10,
-                  controlSensitivity * 10,
-                  lowLevelSensitivity * 10,
+                  this->pacsAdjSens,
+                  this->pacsLowSens,
                   minBandwidth * 10,
-                  nominalBandwidth * 10,
-                  controlAttack);
+                  this->pacsNominalBw * 10,
+                  this->pacsAttack);
     }
 
     this->bandwidth = (mode == 0 ? (uint32_t)bandwidth * 1000 : 0);
@@ -346,12 +369,35 @@ TEF668X::setDeemphasis(uint32_t value)
 bool
 TEF668X::setAgc(uint32_t value)
 {
-    if (this->mode == MODE_FM)
+    if (this->mode == MODE_FM || this->mode == MODE_NONE)
     {
-        constexpr uint16_t minAgc = 840;
-        constexpr uint16_t maxAgc = 920;
-        
-        const uint16_t agc = map(value, 0, 3, maxAgc, minAgc);
+        static constexpr uint16_t agcSteps[4] = { 920, 890, 870, 840 };
+        uint16_t agc;
+        uint8_t idx;
+
+        if (value <= 3)
+        {
+            idx = (uint8_t)value;
+            agc = agcSteps[idx];
+        }
+        else if (value >= 83 && value <= 92)
+        {
+            agc = (uint16_t)(value * 10);
+            idx = (agc >= 905) ? 0 : ((agc >= 880) ? 1 : ((agc >= 855) ? 2 : 3));
+        }
+        else if (value >= 830 && value <= 920)
+        {
+            agc = (uint16_t)value;
+            idx = (agc >= 905) ? 0 : ((agc >= 880) ? 1 : ((agc >= 855) ? 2 : 3));
+        }
+        else
+        {
+            return false;
+        }
+
+        this->rfAgcIdx = idx;
+        this->rfAgcStart = agc;
+        this->dxProfile = 3;
         i2c.write(MODULE_FM, FM_Set_RFAGC, 2, agc, 0);
         return true;
     }
@@ -361,7 +407,7 @@ TEF668X::setAgc(uint32_t value)
         constexpr uint16_t minAgc = 940;
         constexpr uint16_t maxAgc = 1020;
 
-        const uint16_t agc = map(value, 0, 3, maxAgc, minAgc);
+        const uint16_t agc = map(min(value, (uint32_t)3), 0, 3, maxAgc, minAgc);
         i2c.write(MODULE_AM, AM_Set_RFAGC, 1, agc);
         return true;
     }
@@ -375,15 +421,23 @@ TEF668X::setAlignment(uint32_t value)
     /* 6 dB steps, max attenuation is 36 dB */
     value = ((value + 3) / 6) * 6;
     const uint32_t limit = 36;
-    this->alignment = min(value, limit);
 
     if (this->mode == MODE_FM)
     {
+        if (this->version < 205)
+        {
+            /* FM_Set_Antenna (Cmd 12) is only supported on /V205 silicon */
+            this->alignment = 0;
+            return false;
+        }
+
+        this->alignment = min(value, limit);
         i2c.write(MODULE_FM, FM_Set_Antenna, 2, (uint16_t)this->alignment * 10, 420);
         return true;
     }
     else if (this->mode == MODE_AM)
     {
+        this->alignment = min(value, limit);
         i2c.write(MODULE_AM, AM_Set_Antenna, 1, (uint16_t)this->alignment * 10);
         return true;
     }
@@ -447,6 +501,426 @@ TEF668X::setCustom(const char *name,
 }
 
 bool
+TEF668X::setOffset(int16_t value)
+{
+    if (this->mode == MODE_FM)
+    {
+        i2c.write(MODULE_FM, FM_Set_LevelOffset, 1, (uint16_t)value);
+        return true;
+    }
+    else if (this->mode == MODE_AM)
+    {
+        i2c.write(MODULE_AM, AM_Set_LevelOffset, 1, (uint16_t)value);
+        return true;
+    }
+
+    return false;
+}
+
+bool
+TEF668X::setNoiseBlanker(uint8_t mode)
+{
+    if ((this->mode != MODE_FM && this->mode != MODE_NONE) || mode > 3)
+    {
+        return false;
+    }
+
+    /* 0=OFF, 1=LOW (50% Urban-Safe), 2=STD (100%), 3=MAX (150% Impulse) */
+    static constexpr uint16_t nbSens[4] = { 1000, 500, 1000, 1500 };
+    const uint16_t enabled = (mode != 0) ? 1 : 0;
+    i2c.write(MODULE_FM, FM_Set_NoiseBlanker, 3, enabled, nbSens[mode], 1000);
+    this->nbMode = mode;
+    this->dxProfile = 3;
+    return true;
+}
+
+void
+TEF668X::resetDspDefaults()
+{
+    this->dxProfile = 0;
+    this->rfAgcIdx = 0;
+    this->rfAgcStart = 920;
+    this->nbMode = 2;
+    this->pacsAdjSens = 1000;
+    this->pacsLowSens = 1000;
+    this->pacsNominalBw = 236;
+    this->pacsAttack = 300;
+    this->pacsModBoost = 950;
+    this->softMuteMode = 1;
+    this->highCutMode = 0;
+    this->highCutOptions = 1;
+    this->lowCutFix = 0;
+    this->stHiBlend = true;
+    this->rdsFirstPi = false;
+}
+
+bool
+TEF668X::setPacs(uint16_t adjSens,
+                 uint16_t lowSens,
+                 uint16_t nomBwKhz,
+                 uint16_t attack)
+{
+    this->pacsAdjSens = constrain(adjSens, (uint16_t)500, (uint16_t)1500);
+    this->pacsLowSens = constrain(lowSens, (uint16_t)500, (uint16_t)1500);
+    const uint16_t clampedNom = constrain(nomBwKhz, (uint16_t)56, (uint16_t)311);
+    this->pacsNominalBw = Bandwidth::lookup(LITHIO_BANDWIDTH_FM, clampedNom, NULL);
+    this->pacsAttack = constrain(attack, (uint16_t)100, (uint16_t)400);
+    this->dxProfile = 3;
+
+    if (this->mode == MODE_FM)
+    {
+        this->setBandwidth(this->bandwidth);
+    }
+
+    return true;
+}
+
+bool
+TEF668X::setBandwidthModBoost(uint16_t modBoost)
+{
+    /* FM Cmd 86 range: 660..1330 (400 allowed for extended Hi-Fi BW);
+       Higher values (1250..1330) prevent PACS from widening on adjacent splatter. */
+    this->pacsModBoost = constrain(modBoost, (uint16_t)400, (uint16_t)1330);
+    this->dxProfile = 3;
+
+    if (this->mode == MODE_FM)
+    {
+        i2c.write(MODULE_FM, FM_Set_Bandwidth_Options, 1, this->pacsModBoost);
+    }
+
+    return true;
+}
+
+bool
+TEF668X::setSoftMuteMode(uint8_t mode)
+{
+    if (mode > 2)
+    {
+        return false;
+    }
+
+    this->softMuteMode = mode;
+    this->dxProfile = 3;
+
+    if (mode == 0)
+    {
+        /* OFF (0 dB attenuation even on buried <0 dBuV DX signals) */
+        i2c.write(MODULE_FM, FM_Set_SoftMute_Level, 3, 0, 50, 220);
+        i2c.write(MODULE_FM, FM_Set_SoftMute_Noise, 3, 0, 500, 1000);
+        i2c.write(MODULE_FM, FM_Set_SoftMute_Mph,   3, 0, 500, 1000);
+        i2c.write(MODULE_FM, FM_Set_SoftMute_Max,   2, 0, 0);
+    }
+    else if (mode == 1)
+    {
+        /* DX (max 6 dB attenuation, fast timer, start 5 dBuV) */
+        i2c.write(MODULE_FM, FM_Set_SoftMute_Level, 3, 1, 50, 220);
+        i2c.write(MODULE_FM, FM_Set_SoftMute_Noise, 3, 1, 500, 1000);
+        i2c.write(MODULE_FM, FM_Set_SoftMute_Mph,   3, 1, 500, 1000);
+        i2c.write(MODULE_FM, FM_Set_SoftMute_Max,   2, 1, 60);
+    }
+    else
+    {
+        /* STD (comfort automotive: max 20 dB, start 15 dBuV) */
+        i2c.write(MODULE_FM, FM_Set_SoftMute_Level, 3, 2, 150, 220);
+        i2c.write(MODULE_FM, FM_Set_SoftMute_Noise, 3, 1, 500, 1000);
+        i2c.write(MODULE_FM, FM_Set_SoftMute_Mph,   3, 1, 500, 1000);
+        i2c.write(MODULE_FM, FM_Set_SoftMute_Max,   2, 1, 200);
+    }
+
+    return true;
+}
+
+bool
+TEF668X::setHighCutMode(uint8_t mode)
+{
+    if (mode > 4)
+    {
+        return false;
+    }
+
+    this->highCutMode = mode;
+    this->dxProfile = 3;
+
+    if (this->version >= 205 && mode != 4)
+    {
+        i2c.write(MODULE_FM, FM_Set_Highcut_Fix, 2, 0, 15000);
+    }
+
+    switch (mode)
+    {
+        case 0: /* AUTO (DX dynamic: level start 20 dBuV, mph 20%, max 3.0 kHz) */
+            i2c.write(MODULE_FM, FM_Set_HighCut_Level, 3, 1, 200, 100);
+            i2c.write(MODULE_FM, FM_Set_HighCut_Noise, 3, 0, 360, 300);
+            i2c.write(MODULE_FM, FM_Set_HighCut_Mph,   3, 3, 200, 320);
+            i2c.write(MODULE_FM, FM_Set_HighCut_Max,   2, 1, 3000);
+            i2c.write(MODULE_FM, FM_Set_HighCut_Min,   2, 0, 15000);
+            break;
+
+        case 1: /* OFF (full 15 kHz raw audio) */
+            i2c.write(MODULE_FM, FM_Set_HighCut_Level, 3, 0, 360, 300);
+            i2c.write(MODULE_FM, FM_Set_HighCut_Noise, 3, 0, 360, 300);
+            i2c.write(MODULE_FM, FM_Set_HighCut_Mph,   3, 0, 200, 320);
+            i2c.write(MODULE_FM, FM_Set_HighCut_Max,   2, 0, 7000);
+            i2c.write(MODULE_FM, FM_Set_HighCut_Min,   2, 0, 15000);
+            break;
+
+        case 2: /* DX 4.0 kHz (fixed 4.0 kHz ceiling + dynamic roll-off to 3.5 kHz) */
+            i2c.write(MODULE_FM, FM_Set_HighCut_Level, 3, 1, 200, 100);
+            i2c.write(MODULE_FM, FM_Set_HighCut_Noise, 3, 3, 200, 200);
+            i2c.write(MODULE_FM, FM_Set_HighCut_Mph,   3, 3, 200, 320);
+            i2c.write(MODULE_FM, FM_Set_HighCut_Max,   2, 1, 3500);
+            i2c.write(MODULE_FM, FM_Set_HighCut_Min,   2, 1, 4000);
+            break;
+
+        case 3: /* DX 3.0 kHz (cuts FM triangular hiss 3-15 kHz; V102 & V205) */
+            i2c.write(MODULE_FM, FM_Set_HighCut_Level, 3, 1, 250, 100);
+            i2c.write(MODULE_FM, FM_Set_HighCut_Noise, 3, 3, 150, 200);
+            i2c.write(MODULE_FM, FM_Set_HighCut_Mph,   3, 3, 160, 240);
+            i2c.write(MODULE_FM, FM_Set_HighCut_Max,   2, 1, 2700);
+            i2c.write(MODULE_FM, FM_Set_HighCut_Min,   2, 1, 3000);
+            break;
+
+        case 4: /* VOICE 2.2 kHz (maximum weak-signal voice extraction) */
+            if (this->version >= 205)
+            {
+                i2c.write(MODULE_FM, FM_Set_Highcut_Fix,   2, 1, 2200);
+                i2c.write(MODULE_FM, FM_Set_HighCut_Max,   2, 1, 2200);
+                i2c.write(MODULE_FM, FM_Set_HighCut_Min,   2, 1, 2700);
+            }
+            else
+            {
+                i2c.write(MODULE_FM, FM_Set_HighCut_Level, 3, 1, 600, 60);
+                i2c.write(MODULE_FM, FM_Set_HighCut_Noise, 3, 3, 100, 150);
+                i2c.write(MODULE_FM, FM_Set_HighCut_Mph,   3, 3, 120, 160);
+                i2c.write(MODULE_FM, FM_Set_HighCut_Max,   2, 1, 2200);
+                i2c.write(MODULE_FM, FM_Set_HighCut_Min,   2, 1, 2700);
+            }
+            break;
+    }
+
+    return true;
+}
+
+bool
+TEF668X::setHighCutOptions(uint8_t mode)
+{
+    if (this->version < 205 || mode < 1 || mode > 3)
+    {
+        return false;
+    }
+
+    this->highCutOptions = mode;
+    this->dxProfile = 3;
+    i2c.write(MODULE_FM, FM_Set_HighCut_Options, 1, mode);
+    return true;
+}
+
+bool
+TEF668X::setLowCutFix(uint16_t freqHz)
+{
+    if (this->version < 205)
+    {
+        return false;
+    }
+
+    if (freqHz == 0)
+    {
+        this->lowCutFix = 0;
+        i2c.write(MODULE_FM, FM_Set_Lowcut_Fix, 2, 0, 20);
+    }
+    else
+    {
+        this->lowCutFix = constrain(freqHz, (uint16_t)20, (uint16_t)300);
+        i2c.write(MODULE_FM, FM_Set_Lowcut_Fix, 2, 1, this->lowCutFix);
+    }
+
+    this->dxProfile = 3;
+    return true;
+}
+
+bool
+TEF668X::setStHiBlend(bool enabled)
+{
+    this->stHiBlend = enabled;
+    this->dxProfile = 3;
+
+    const uint16_t m = enabled ? 3 : 0;
+    i2c.write(MODULE_FM, FM_Set_StHiBlend_Level, 3, m, 600, 240);
+    i2c.write(MODULE_FM, FM_Set_StHiBlend_Noise, 3, m, 160, 140);
+    i2c.write(MODULE_FM, FM_Set_StHiBlend_Mph,   3, m, 160, 140);
+    i2c.write(MODULE_FM, FM_Set_StHiBlend_Max,   2, enabled ? 1 : 0, 4000);
+    return true;
+}
+
+bool
+TEF668X::setRdsFirstPi(bool enabled)
+{
+    this->rdsFirstPi = enabled;
+    this->dxProfile = 3;
+    return true;
+}
+
+bool
+TEF668X::setDxProfile(uint8_t profile)
+{
+    if (profile > 2)
+    {
+        return false;
+    }
+
+    if (profile == 0)
+    {
+        /* STD (Hi-Fi / Standard DX) */
+        this->setAgc(0);
+        this->setNoiseBlanker(2);
+        this->setPacs(1000, 1000, 236, 300);
+        this->setBandwidthModBoost(950);
+        this->setSoftMuteMode(1);
+        this->setHighCutMode(0);
+        this->setStHiBlend(true);
+        this->setRdsFirstPi(false);
+        if (this->version >= 205)
+        {
+            this->setHighCutOptions(1);
+            this->setLowCutFix(0);
+        }
+    }
+    else if (profile == 1)
+    {
+        /* URBAN (Crowded city spectrum next to strong local transmitters) */
+        this->setAgc(3);
+        this->setNoiseBlanker(0);
+        this->setPacs(1350, 1350, 151, 150);
+        this->setBandwidthModBoost(1280);
+        this->setSoftMuteMode(0);
+        this->setHighCutMode(0);
+        this->setStHiBlend(true);
+        this->setRdsFirstPi(true);
+        if (this->version >= 205)
+        {
+            this->setHighCutOptions(1);
+            this->setLowCutFix(0);
+        }
+    }
+    else
+    {
+        /* EXTREME (Ultra-weak signals <15 dBf buried in noise next to locals) */
+        this->setAgc(3);
+        this->setNoiseBlanker(0);
+        this->setPacs(1500, 1500, 114, 100);
+        this->setBandwidthModBoost(1330);
+        this->setSoftMuteMode(0);
+        this->setHighCutMode(3);
+        this->setStHiBlend(false);
+        this->setRdsFirstPi(true);
+        if (this->version >= 205)
+        {
+            this->setHighCutOptions(3); /* FIR linear-phase HighCut */
+            this->setLowCutFix(0);
+        }
+    }
+
+    this->dxProfile = profile;
+    return true;
+}
+
+bool
+TEF668X::getDspState(uint8_t  &profile,
+                     uint8_t  &rfAgcIdxOut,
+                     uint8_t  &nbModeOut,
+                     uint16_t &pacsAdjSensOut,
+                     uint16_t &pacsLowSensOut,
+                     uint16_t &pacsNominalBwOut,
+                     uint16_t &pacsAttackOut,
+                     uint16_t &pacsModBoostOut,
+                     uint8_t  &softMuteModeOut,
+                     uint8_t  &highCutModeOut,
+                     uint8_t  &highCutOptionsOut,
+                     uint16_t &lowCutFixOut,
+                     bool     &stHiBlendOut,
+                     bool     &rdsFirstPiOut)
+{
+    profile           = this->dxProfile;
+    rfAgcIdxOut       = this->rfAgcIdx;
+    nbModeOut         = this->nbMode;
+    pacsAdjSensOut    = this->pacsAdjSens;
+    pacsLowSensOut    = this->pacsLowSens;
+    pacsNominalBwOut  = this->pacsNominalBw;
+    pacsAttackOut     = this->pacsAttack;
+    pacsModBoostOut   = this->pacsModBoost;
+    softMuteModeOut   = this->softMuteMode;
+    highCutModeOut    = this->highCutMode;
+    highCutOptionsOut = this->highCutOptions;
+    lowCutFixOut      = this->lowCutFix;
+    stHiBlendOut      = this->stHiBlend;
+    rdsFirstPiOut     = this->rdsFirstPi;
+    return true;
+}
+
+bool
+TEF668X::getAgcAttenuation(uint16_t &input_att, uint16_t &feedback_att)
+{
+    if (this->mode == MODE_NONE)
+    {
+        return false;
+    }
+
+    uint16_t data[2] = {0, 0};
+    i2c.read((this->mode == MODE_FM ? MODULE_FM : MODULE_AM),
+             (this->mode == MODE_FM ? FM_Get_AGC : AM_Get_AGC),
+             2,
+             data);
+
+    if (data[0] > 600 || data[1] > 200)
+    {
+        return false;
+    }
+
+    input_att = data[0];
+    feedback_att = data[1];
+    return true;
+}
+
+bool
+TEF668X::getExtendedTelemetry(uint16_t &usn_01,
+                              uint16_t &wam_01,
+                              int16_t  &offset_01khz,
+                              uint16_t &bw_khz,
+                              uint16_t &mod_01,
+                              uint16_t &softmute_01,
+                              uint16_t &highcut_01,
+                              uint16_t &stereo_01,
+                              uint16_t &sthiblend_01)
+{
+    if (this->mode != MODE_FM || !this->rssi.isAvailable())
+    {
+        return false;
+    }
+
+    usn_01 = this->usn.isAvailable() ? this->usn.getAvg() : 0;
+    wam_01 = this->cci.isAvailable() ? this->cci.getAvg() : 0;
+    offset_01khz = this->freqOffset.isAvailable() ? this->freqOffset.getAvg() : 0;
+    if (this->bandwidth != 0)
+    {
+        bw_khz = (uint16_t)(this->bandwidth / 1000);
+    }
+    else
+    {
+        bw_khz = this->bw.isAvailable() ? this->bw.getAvg() : 0;
+    }
+    mod_01 = this->mod.isAvailable() ? this->mod.getMax() : 0;
+
+    uint16_t proc[4] = {0, 0, 0, 0};
+    i2c.read(MODULE_FM, FM_Get_Processing_Status, 4, proc);
+    softmute_01  = (proc[0] <= 1000) ? proc[0] : 0;
+    highcut_01   = (proc[1] <= 1000) ? proc[1] : 0;
+    stereo_01    = (proc[2] <= 1000) ? proc[2] : 0;
+    sthiblend_01 = (proc[3] <= 1000) ? proc[3] : 0;
+
+    return true;
+}
+
+bool
 TEF668X::getQuality()
 {
     if (!this->rssi.isAvailable())
@@ -478,9 +952,9 @@ TEF668X::getQualityRssi(QualityMode mode)
     const bool fast = (mode == TunerDriver::QUALITY_FAST);
     const int16_t value = fast ? this->rssi.getLast() : this->rssi.getAvg();
 
-    /* [dBf] = [dBµV] - 10 * log10(75) + 30
-       [dBf] = [dBµV] + 11.25
-       TODO: Use dBµV as main unit */
+    /* [dBf] = [dBÂµV] - 10 * log10(75) + 30
+       [dBf] = [dBÂµV] + 11.25
+       TODO: Use dBÂµV as main unit */
     constexpr int16_t dbfOffset = 1125;
 
     return value + dbfOffset;
@@ -515,7 +989,7 @@ TEF668X::getQualityAci(QualityMode mode)
     }
 
     constexpr int16_t bwMin = 56;
-    constexpr int16_t bwMax = 236;
+    const int16_t bwMax = (this->pacsNominalBw > 56) ? (int16_t)this->pacsNominalBw : 236;
     constexpr int16_t aciMin = 0;
     constexpr int16_t aciMax = 100;
 
@@ -525,22 +999,47 @@ TEF668X::getQualityAci(QualityMode mode)
 int16_t
 TEF668X::getQualityModulation(QualityMode mode)
 {
-    /* TODO */
-    return -1;
+    if (this->mode != MODE_FM || !this->mod.isAvailable())
+    {
+        return -1;
+    }
+
+    const bool fast = (mode == TunerDriver::QUALITY_FAST);
+    return (int16_t)(fast ? this->mod.getLast() : this->mod.getMax());
 }
 
 int16_t
 TEF668X::getQualityOffset(QualityMode mode)
 {
-    /* TODO */
-    return -1;
+    if (this->mode != MODE_FM || !this->freqOffset.isAvailable())
+    {
+        return 0;
+    }
+
+    const bool fast = (mode == TunerDriver::QUALITY_FAST);
+    return fast ? this->freqOffset.getLast() : this->freqOffset.getAvg();
 }
 
 int16_t
 TEF668X::getQualityBandwidth(QualityMode mode)
 {
-    /* TODO */
-    return -1;
+    if (this->mode != MODE_FM)
+    {
+        return -1;
+    }
+
+    if (this->bandwidth != 0)
+    {
+        return (int16_t)(this->bandwidth / 1000);
+    }
+
+    if (!this->bw.isAvailable())
+    {
+        return -1;
+    }
+
+    const bool fast = (mode == TunerDriver::QUALITY_FAST);
+    return (int16_t)(fast ? this->bw.getLast() : this->bw.getAvg());
 }
 
 bool
@@ -558,6 +1057,54 @@ const char*
 TEF668X::getName()
 {
     return this->tuner;
+}
+
+uint16_t
+TEF668X::getVersion()
+{
+    return this->version;
+}
+
+bool
+TEF668X::isFmsi()
+{
+    return this->fmsi;
+}
+
+const char*
+TEF668X::getPatchName()
+{
+    return this->patchName;
+}
+
+uint32_t
+TEF668X::getMinVhfFreq()
+{
+    return this->minVhfFreq;
+}
+
+uint32_t
+TEF668X::getMaxVhfFreq()
+{
+    return this->maxVhfFreq;
+}
+
+uint8_t
+TEF668X::getCapsMask()
+{
+    uint8_t caps = 0;
+    if (this->version >= 205)
+    {
+        caps |= (1 << 0); /* V205: 64 MHz, FM_Set_Antenna, FIR HighCut, Fix Filters */
+    }
+    if (this->fmsi)
+    {
+        caps |= (1 << 1); /* FMSI 4-band stereo (6687/6689) */
+    }
+#if TUNER_LEGACY_RDS_MSG == false
+    caps |= (1 << 2);     /* Native 18-char RDS frames (real Block A + errors) */
+#endif
+    return caps;
 }
 
 State
@@ -658,15 +1205,28 @@ TEF668X::readQuality()
         return;
     }
 
-    const uint16_t timestamp = data.status & 0x1FF;
+    /* Quality timestamp is 10-bit [9:0] (0..1000 = 0..100 ms) */
+    const uint16_t timestamp = data.status & 0x3FF;
     const uint16_t delay = (uint16_t)this->qualityDelay * 10;
     if (timestamp >= delay &&
         data.level >= -200 &&
         data.level <= 1200)
     {
         this->rssi.add(data.level * 10);
-        this->cci.add(data.coChannel);
+        this->cci.add(data.coChannel <= 1000 ? data.coChannel : 1000);
         this->bw.add(data.bandwidth / 10);
+
+        if (this->mode == MODE_FM)
+        {
+            this->usn.add(data.noise <= 1000 ? data.noise : 1000);
+
+            int16_t off = data.offset;
+            if (off < -1200) off = -1200;
+            else if (off > 1200) off = 1200;
+            this->freqOffset.add(off);
+
+            this->mod.add(data.modulation <= 2000 ? data.modulation : 2000);
+        }
     }
 }
 
@@ -685,14 +1245,17 @@ TEF668X::readRds()
         return;
     }
 
+    const uint8_t errors = (uint8_t)(data.errors >> 8);
     if ((status & B00100000))
     {
-        /* Ignore first PI data, will be repeated in continuous operation */
-        /* TODO: Update RDS indicator */
+        /* First-PI packet (bit 13): forward immediately when Fast First-PI DX mode is active */
+        if (this->rdsFirstPi && data.blockA != 0)
+        {
+            this->piBuffer.add(data.blockA, (errors & B11000000) != 0);
+        }
         return;
     }
 
-    const uint8_t errors = (uint8_t)(data.errors >> 8);
     this->piBuffer.add(data.blockA, errors & B11000000);
     this->rdsBuffer.set(RdsGroupBuffer::BLOCK_A, data.blockA, (errors & B11000000) >> 6);
     this->rdsBuffer.set(RdsGroupBuffer::BLOCK_B, data.blockB, (errors & B110000) >> 4);
@@ -719,6 +1282,7 @@ TEF668X::patch()
 
         i2c.writeConfig(LITHIO_LUT);
         i2c.writePatch(LITHIO_LUT_V101, LITHIO_LUT_V101_LEN);
+        this->patchName = "p1.19";
         return;
     }
 #endif
@@ -731,6 +1295,7 @@ TEF668X::patch()
 
         i2c.writeConfig(LITHIO_LUT);
         i2c.writePatch(LITHIO_LUT_V102, LITHIO_LUT_V102_LEN);
+        this->patchName = "p2.24";
         return;
     }
 #endif
@@ -743,7 +1308,12 @@ TEF668X::patch()
 
         i2c.writeConfig(LITHIO_LUT);
         i2c.writePatch(LITHIO_LUT_V205, LITHIO_LUT_V205_LEN);
-        
+
+#if TUNER_TEF668X_PATCH_V205_P514
+        this->patchName = "p5.14";
+#else
+        this->patchName = "p5.12";
+#endif
         this->minVhfFreq = 64000;
         return;
     }

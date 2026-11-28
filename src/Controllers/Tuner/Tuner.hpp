@@ -59,9 +59,19 @@ private:
     static bool cbQuality(Controller *instance, const char *args);
     static bool cbScan(Controller *instance, const char *args);
     static bool cbCustom(Controller *instance, const char *args);
+    static bool cbOffset(Controller *instance, const char *args);
+    static bool cbNoiseBlanker(Controller *instance, const char *args);
+    static bool cbAgcRead(Controller *instance, const char *args);
+    static bool cbTelemetryRead(Controller *instance, const char *args);
+    static bool cbHardwareInfo(Controller *instance, const char *args);
+    static bool cbDxProfile(Controller *instance, const char *args);
+    static bool cbDspLab(Controller *instance, const char *args);
 
     void feedback(const char *message, uint32_t value);
     void feedback2(const char *message, uint32_t value, uint32_t value2);
+    bool emitExtendedTelemetry();
+    void emitHardwareInfo();
+    bool emitDspState();
 
     TunerDriver::QualityMode qualityMode = TunerDriver::QUALITY_DEFAULT;
     static constexpr uint8_t squelchTimeout = 5;
@@ -74,6 +84,8 @@ private:
 
     Timer timerQuality;
     Timer timerSquelch;
+    uint8_t agcCounter = 0;
+    uint8_t telemetryCounter = 0;
 };
 
 #endif

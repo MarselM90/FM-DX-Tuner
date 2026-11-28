@@ -31,6 +31,11 @@
 #define TUNER_TEF668X_PATCH_V102 0
 #define TUNER_TEF668X_PATCH_V205 1
 
+/* Select V205 patch revision when TUNER_TEF668X_PATCH_V205 is enabled:
+   1 = V205 5.00 - p5.14 [Recommended]
+   0 = Classic 5.00 - p5.12 */
+#define TUNER_TEF668X_PATCH_V205_P514 1
+
 /* FM signal level offset for calibration */
 #define TUNER_TEF668X_FM_LEVEL_OFFSET -7.5
 
@@ -39,8 +44,8 @@
 
 /* Audio volume gain in decibels
    Defaults to +5.0 dB, which results in:
-   −3 dBFS (I2S) at ±75 kHz deviation (de-emphasis disabled)
-    0 dBFS (I2S) at ±100 kHz deviation (de-emphasis disabled) */
+   âˆ’3 dBFS (I2S) at Â±75 kHz deviation (de-emphasis disabled)
+    0 dBFS (I2S) at Â±100 kHz deviation (de-emphasis disabled) */
 #define TUNER_TEF668X_VOLUME_GAIN 5.0
 /* ----------------------------------------------------------------------- */
 

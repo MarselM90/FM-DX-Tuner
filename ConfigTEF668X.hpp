@@ -10,7 +10,7 @@
  * 9216000 - 9.216 MHz
  * 12000000 - 12.000 MHz
  * 55466670 - 55.46667 MHz */
-#define TUNER_TEF668X_REF_CLOCK 0
+#define TUNER_TEF668X_REF_CLOCK 9216000
 
 /* Reference clock selection pin (GPIO) */
 #define TUNER_TEF668X_PIN_REF_CLOCK 15
@@ -31,6 +31,11 @@
 #define TUNER_TEF668X_PATCH_V102 1
 #define TUNER_TEF668X_PATCH_V205 1
 
+/* Select V205 patch revision when TUNER_TEF668X_PATCH_V205 is enabled:
+   1 = V205 5.00 - p5.14 [Recommended]
+   0 = Classic 5.00 - p5.12 */
+#define TUNER_TEF668X_PATCH_V205_P514 1
+
 /* FM signal level offset for calibration */
 #define TUNER_TEF668X_FM_LEVEL_OFFSET -7.5
 
@@ -41,7 +46,7 @@
    Defaults to +5.0 dB, which results in:
    −3 dBFS (I2S) at ±75 kHz deviation (de-emphasis disabled)
     0 dBFS (I2S) at ±100 kHz deviation (de-emphasis disabled) */
-#define TUNER_TEF668X_VOLUME_GAIN 5.0
+#define TUNER_TEF668X_VOLUME_GAIN 0
 /* ----------------------------------------------------------------------- */
 
 #endif

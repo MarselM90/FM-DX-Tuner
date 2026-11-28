@@ -67,6 +67,7 @@ enum FM : uint8_t
     FM_Set_Deemphasis = 31,
     FM_Set_StereoImprovement = 32,
     FM_Set_Highcut_Fix = 33,
+    FM_Set_Lowcut_Fix = 34,
     FM_Set_Set_Lowcut_Fix = 34,
     FM_Set_LevelStep = 38,
     FM_Set_LevelOffset = 39,
@@ -248,8 +249,9 @@ const uint8_t LITHIO_RESET[] PROGMEM =
 
 const uint8_t LITHIO_CONFIG[] PROGMEM =
 {
+    /* NoiseBlanker_Options & HighCut_Options are V205-only
+       and are applied conditionally in TEF668X::start() when version >= 205. */
     LITHIO_DATA(MODULE_FM, FM_Set_NoiseBlanker, 1, 1, 1000, 1000),
-    LITHIO_DATA(MODULE_FM, FM_Set_NoiseBlanker_Options, 1, 225, 112, 250, 225),
     LITHIO_DATA(MODULE_FM, FM_Set_LevelStep, 1, (uint16_t)-1, (uint16_t)-1, (uint16_t)-1, (uint16_t)-1, (uint16_t)-4, (uint16_t)-8, 0),
     LITHIO_DATA(MODULE_FM, FM_Set_LevelOffset, 1, (uint16_t)((int16_t)((TUNER_TEF668X_FM_LEVEL_OFFSET) * 10))),
     LITHIO_DATA(MODULE_FM, FM_Set_SoftMute_Time, 1, 120, 500, 10, 20),
@@ -259,14 +261,13 @@ const uint8_t LITHIO_CONFIG[] PROGMEM =
     LITHIO_DATA(MODULE_FM, FM_Set_SoftMute_Max, 1, 1, 60),
     LITHIO_DATA(MODULE_FM, FM_Set_HighCut_Time, 1, 100, 200, 10, 80),
     LITHIO_DATA(MODULE_FM, FM_Set_HighCut_Mod, 1, 0, 250, 130, 500),
-    LITHIO_DATA(MODULE_FM, FM_Set_HighCut_Level, 1, 1, 40, 100),
+    LITHIO_DATA(MODULE_FM, FM_Set_HighCut_Level, 1, 1, 200, 100),
     LITHIO_DATA(MODULE_FM, FM_Set_HighCut_Noise, 1, 0, 360, 300),
     LITHIO_DATA(MODULE_FM, FM_Set_HighCut_Mph, 1, 3, 200, 320),
     LITHIO_DATA(MODULE_FM, FM_Set_HighCut_Max, 1, 1, 3000),
     LITHIO_DATA(MODULE_FM, FM_Set_HighCut_Min, 1, 0, 15000),
-    LITHIO_DATA(MODULE_FM, FM_Set_LowCut_Max, 1, 1, 1),
-    LITHIO_DATA(MODULE_FM, FM_Set_LowCut_Min, 1, 1, 1),
-    LITHIO_DATA(MODULE_FM, FM_Set_HighCut_Options, 1, 1),
+    LITHIO_DATA(MODULE_FM, FM_Set_LowCut_Max, 1, 0, 120),
+    LITHIO_DATA(MODULE_FM, FM_Set_LowCut_Min, 1, 0, 20),
     LITHIO_DATA(MODULE_FM, FM_Set_StHiBlend_Time, 1, 500, 2000, 20, 20),
     LITHIO_DATA(MODULE_FM, FM_Set_StHiBlend_Mod, 1, 0, 240, 120, 670),
     LITHIO_DATA(MODULE_FM, FM_Set_StHiBlend_Level, 1, 3, 600, 240),
@@ -308,10 +309,11 @@ const uint8_t LITHIO_CONFIG_FMSI[] PROGMEM =
     LITHIO_DATA(MODULE_FM, FM_Set_Stereo_Level, 1, 0, 460, 240),
     LITHIO_DATA(MODULE_FM, FM_Set_Stereo_Noise, 1, 0, 240, 200),
     LITHIO_DATA(MODULE_FM, FM_Set_Stereo_Mph, 1, 0, 240, 200),
-    LITHIO_DATA(MODULE_FM, FM_Set_Stereo_Max, 1, 0),
+    /* Keep Stereo_Max=1 for FMSI; StBandBlend_Gain min=500 */
+    LITHIO_DATA(MODULE_FM, FM_Set_Stereo_Max, 1, 1),
     LITHIO_DATA(MODULE_FM, FM_Set_Stereo_Min, 1, 0, 400),
     LITHIO_DATA(MODULE_FM, FM_Set_StBandBlend_Time, 1, 10, 10),
-    LITHIO_DATA(MODULE_FM, FM_Set_StBandBlend_Gain, 1, 700, 600, 500, 400),
+    LITHIO_DATA(MODULE_FM, FM_Set_StBandBlend_Gain, 1, 700, 600, 500, 500),
     LITHIO_DATA(MODULE_FM, FM_Set_StBandBlend_Bias, 1, 100, 75, 50, 25),
     0
 };

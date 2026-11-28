@@ -54,6 +54,41 @@ public:
     virtual bool setVolume(uint8_t value) = 0;
     virtual bool setOutputMode(OutputMode value) = 0;
     virtual bool setCustom(const char *name, const char *value) = 0;
+    virtual bool setOffset(int16_t) { return false; }
+    virtual bool setNoiseBlanker(uint8_t) { return false; }
+    virtual bool setDxProfile(uint8_t) { return false; }
+    virtual bool setPacs(uint16_t, uint16_t, uint16_t, uint16_t) { return false; }
+    virtual bool setBandwidthModBoost(uint16_t) { return false; }
+    virtual bool setSoftMuteMode(uint8_t) { return false; }
+    virtual bool setHighCutMode(uint8_t) { return false; }
+    virtual bool setHighCutOptions(uint8_t) { return false; }
+    virtual bool setLowCutFix(uint16_t) { return false; }
+    virtual bool setStHiBlend(bool) { return false; }
+    virtual bool setRdsFirstPi(bool) { return false; }
+    virtual bool getDspState(uint8_t&,
+                             uint8_t&,
+                             uint8_t&,
+                             uint16_t&,
+                             uint16_t&,
+                             uint16_t&,
+                             uint16_t&,
+                             uint16_t&,
+                             uint8_t&,
+                             uint8_t&,
+                             uint8_t&,
+                             uint16_t&,
+                             bool&,
+                             bool&) { return false; }
+    virtual bool getAgcAttenuation(uint16_t&, uint16_t&) { return false; }
+    virtual bool getExtendedTelemetry(uint16_t&,
+                                      uint16_t&,
+                                      int16_t&,
+                                      uint16_t&,
+                                      uint16_t&,
+                                      uint16_t&,
+                                      uint16_t&,
+                                      uint16_t&,
+                                      uint16_t&) { return false; }
 
     virtual bool getQuality() = 0;
     virtual int16_t getQualityRssi(QualityMode mode) = 0;
@@ -65,6 +100,12 @@ public:
     virtual bool getQualityStereo(QualityMode mode) = 0;
 
     virtual const char* getName() = 0;
+    virtual uint16_t getVersion() { return 0; }
+    virtual bool isFmsi() { return false; }
+    virtual const char* getPatchName() { return "none"; }
+    virtual uint32_t getMinVhfFreq() { return 65000; }
+    virtual uint32_t getMaxVhfFreq() { return 108000; }
+    virtual uint8_t getCapsMask() { return 0; }
     
     Mode getMode();
     uint32_t getFrequency();

@@ -20,11 +20,10 @@
 #define TUNER_AVR_PULLUP false
 
 /* Legacy RDS message (R) in the communication protocol */
-/* Keep enabled for pre-v1.2 XDR-GTK compatibility. New message additionally
-   contains the first block (PI code), which is useful for direct
-   passthrough to RDS Spy. When using the legacy message, the first block
-   is reconstructed from the buffered PI code message (P) for RDS Spy. */
-#define TUNER_LEGACY_RDS_MSG true
+/* Disabled (false) in v3 so full 18-char RDS frames (Blocks A+B+C+D + real
+   hardware error bits on all 4 blocks) are sent directly to FM-DX NextGen
+   and XDR-GTK v1.2+ / RDS Spy. Set to true only for pre-v1.2 XDR-GTK. */
+#define TUNER_LEGACY_RDS_MSG false
 /* ----------------------------------------------------------------------- */
 
 
@@ -61,13 +60,13 @@
 /* -----------------------------------------------------------------------
    Antenna switch configuration
    ----------------------------------------------------------------------- */
-#define ANTENNA_ENABLED 0
+#define ANTENNA_ENABLED 1
 
 /* Antenna driver (available drivers: Antenna, AntennaBCD) */
-#define ANTENNA_DRIVER Antenna
+#define ANTENNA_DRIVER AntennaBCD
 
 #define ANTENNA_COUNT 4
-#define ANTENNA_PINS  8, 9, 10, 11
+#define ANTENNA_PINS  26, 25
 
 /* Delay of the antenna switch [miliseconds] */
 #define ANTENNA_SWITCH_DELAY 50

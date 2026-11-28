@@ -32,6 +32,8 @@ void
 Tuner::hello()
 {
     this->driver.hello();
+    this->emitHardwareInfo();
+    this->emitDspState();
 }
 
 void
@@ -78,7 +80,14 @@ Tuner::getCommands(uint8_t *len)
         { FMDX_TUNER_PROTOCOL_OUTPUT_MODE, &this->cbOutputMode },
         { FMDX_TUNER_PROTOCOL_QUALITY, &this->cbQuality },
         { FMDX_TUNER_PROTOCOL_SCAN, &this->cbScan },
-        { FMDX_TUNER_PROTOCOL_CUSTOM, &this->cbCustom }
+        { FMDX_TUNER_PROTOCOL_CUSTOM, &this->cbCustom },
+        { FMDX_TUNER_PROTOCOL_OFFSET, &this->cbOffset },
+        { FMDX_TUNER_PROTOCOL_NB, &this->cbNoiseBlanker },
+        { FMDX_TUNER_PROTOCOL_AGC_READ, &this->cbAgcRead },
+        { FMDX_TUNER_PROTOCOL_TELEMETRY, &this->cbTelemetryRead },
+        { FMDX_TUNER_PROTOCOL_HWINFO, &this->cbHardwareInfo },
+        { FMDX_TUNER_PROTOCOL_PROFILE, &this->cbDxProfile },
+        { FMDX_TUNER_PROTOCOL_DSPLAB, &this->cbDspLab }
     };
 
     *len = sizeof(commands) / sizeof(Command);
@@ -162,6 +171,28 @@ Tuner::handleQuality()
     Comm.print(',');
     Comm.print(bw, DEC);
     Comm.print('\n');
+
+    this->telemetryCounter++;
+    if (this->telemetryCounter >= 2)
+    {
+        this->telemetryCounter = 0;
+        this->emitExtendedTelemetry();
+    }
+
+    this->agcCounter++;
+    if (this->agcCounter >= 4)
+    {
+        this->agcCounter = 0;
+        uint16_t in_att = 0, fb_att = 0;
+        if (this->driver.getAgcAttenuation(in_att, fb_att))
+        {
+            Comm.print('U');
+            Comm.print(in_att, DEC);
+            Comm.print(',');
+            Comm.print(fb_att, DEC);
+            Comm.print('\n');
+        }
+    }
 }
 
 void
@@ -251,7 +282,7 @@ Tuner::cbMode(Controller *instance,
     const Mode value = (Mode)atol(args);
 
     const uint32_t prevFrequency = tuner->driver.getFrequency();
-    const uint32_t prevStep = tuner->driver.getFrequency();
+    const uint32_t prevStep = tuner->driver.getStep();
     if (tuner->driver.setMode(value))
     {
         tuner->clear();
@@ -335,6 +366,7 @@ Tuner::cbAgc(Controller *instance,
     if (tuner->driver.setAgc(value))
     {
         tuner->feedback(FMDX_TUNER_PROTOCOL_AGC, value);
+        tuner->emitDspState();
         return true;
     }
 
@@ -509,6 +541,290 @@ Tuner::cbCustom(Controller *instance,
     }
 
     return false;
+}
+
+bool
+Tuner::cbOffset(Controller *instance,
+                const char *args)
+{
+    Tuner *tuner = (Tuner*)instance;
+    tuner->cbCancel(instance, NULL);
+    const int16_t value = (int16_t)atol(args);
+
+    if (tuner->driver.setOffset(value))
+    {
+        Comm.print(FMDX_TUNER_PROTOCOL_OFFSET);
+        Comm.print(value, DEC);
+        Comm.print('\n');
+        return true;
+    }
+
+    return false;
+}
+
+bool
+Tuner::cbNoiseBlanker(Controller *instance,
+                      const char *args)
+{
+    Tuner *tuner = (Tuner*)instance;
+    tuner->cbCancel(instance, NULL);
+    const uint8_t mode = (uint8_t)atol(args);
+
+    if (tuner->driver.setNoiseBlanker(mode))
+    {
+        tuner->feedback(FMDX_TUNER_PROTOCOL_NB, mode);
+        tuner->emitDspState();
+        return true;
+    }
+
+    return false;
+}
+
+bool
+Tuner::cbAgcRead(Controller *instance,
+                 const char *args)
+{
+    (void)args;
+    Tuner *tuner = (Tuner*)instance;
+    if (tuner->scan.isActive())
+    {
+        return false;
+    }
+    uint16_t in_att = 0, fb_att = 0;
+    if (tuner->driver.getAgcAttenuation(in_att, fb_att))
+    {
+        Comm.print('U');
+        Comm.print(in_att, DEC);
+        Comm.print(',');
+        Comm.print(fb_att, DEC);
+        Comm.print('\n');
+        return true;
+    }
+
+    return false;
+}
+
+bool
+Tuner::emitExtendedTelemetry()
+{
+    uint16_t usn_01 = 0, wam_01 = 0, bw_khz = 0, mod_01 = 0;
+    int16_t offset_01khz = 0;
+    uint16_t softmute_01 = 0, highcut_01 = 0, stereo_01 = 0, sthiblend_01 = 0;
+
+    if (!this->driver.getExtendedTelemetry(usn_01, wam_01, offset_01khz, bw_khz, mod_01,
+                                           softmute_01, highcut_01, stereo_01, sthiblend_01))
+    {
+        return false;
+    }
+
+    Comm.print('K');
+    Comm.print(usn_01, DEC);
+    Comm.print(',');
+    Comm.print(wam_01, DEC);
+    Comm.print(',');
+    Comm.print(offset_01khz, DEC);
+    Comm.print(',');
+    Comm.print(bw_khz, DEC);
+    Comm.print(',');
+    Comm.print(mod_01, DEC);
+    Comm.print(',');
+    Comm.print(softmute_01, DEC);
+    Comm.print(',');
+    Comm.print(highcut_01, DEC);
+    Comm.print(',');
+    Comm.print(stereo_01, DEC);
+    Comm.print(',');
+    Comm.print(sthiblend_01, DEC);
+    Comm.print('\n');
+    return true;
+}
+
+bool
+Tuner::cbTelemetryRead(Controller *instance,
+                       const char *args)
+{
+    (void)args;
+    Tuner *tuner = (Tuner*)instance;
+    if (tuner->scan.isActive())
+    {
+        return false;
+    }
+    return tuner->emitExtendedTelemetry();
+}
+
+void
+Tuner::emitHardwareInfo()
+{
+    Comm.print(FMDX_TUNER_PROTOCOL_HWINFO);
+    Comm.print(this->driver.getName());
+    Comm.print(',');
+    Comm.print(this->driver.getVersion(), DEC);
+    Comm.print(',');
+    Comm.print(this->driver.isFmsi() ? 1 : 0, DEC);
+    Comm.print(',');
+    Comm.print(this->driver.getPatchName());
+    Comm.print(',');
+    Comm.print(this->driver.getMinVhfFreq(), DEC);
+    Comm.print(',');
+    Comm.print(this->driver.getMaxVhfFreq(), DEC);
+    Comm.print(',');
+    Comm.print(this->driver.getCapsMask(), DEC);
+    Comm.print('\n');
+}
+
+bool
+Tuner::emitDspState()
+{
+    uint8_t profile = 0, rfAgcIdx = 0, nbMode = 0, smMode = 0, hcMode = 0, hcOpt = 1;
+    uint16_t adjSens = 1000, lowSens = 1000, nomBw = 236, attack = 300, modBoost = 950, lcFix = 0;
+    bool sthb = true, firstPi = false;
+
+    if (!this->driver.getDspState(profile, rfAgcIdx, nbMode,
+                                  adjSens, lowSens, nomBw, attack, modBoost,
+                                  smMode, hcMode, hcOpt, lcFix, sthb, firstPi))
+    {
+        return false;
+    }
+
+    Comm.print(FMDX_TUNER_PROTOCOL_DSPLAB);
+    Comm.print(profile, DEC);
+    Comm.print(',');
+    Comm.print(rfAgcIdx, DEC);
+    Comm.print(',');
+    Comm.print(nbMode, DEC);
+    Comm.print(',');
+    Comm.print(adjSens, DEC);
+    Comm.print(',');
+    Comm.print(lowSens, DEC);
+    Comm.print(',');
+    Comm.print(nomBw, DEC);
+    Comm.print(',');
+    Comm.print(attack, DEC);
+    Comm.print(',');
+    Comm.print(modBoost, DEC);
+    Comm.print(',');
+    Comm.print(smMode, DEC);
+    Comm.print(',');
+    Comm.print(hcMode, DEC);
+    Comm.print(',');
+    Comm.print(hcOpt, DEC);
+    Comm.print(',');
+    Comm.print(lcFix, DEC);
+    Comm.print(',');
+    Comm.print(sthb ? 1 : 0, DEC);
+    Comm.print(',');
+    Comm.print(firstPi ? 1 : 0, DEC);
+    Comm.print('\n');
+    return true;
+}
+
+bool
+Tuner::cbHardwareInfo(Controller *instance,
+                      const char *args)
+{
+    (void)args;
+    Tuner *tuner = (Tuner*)instance;
+    if (tuner->scan.isActive())
+    {
+        return false;
+    }
+    tuner->emitHardwareInfo();
+    return true;
+}
+
+bool
+Tuner::cbDxProfile(Controller *instance,
+                   const char *args)
+{
+    Tuner *tuner = (Tuner*)instance;
+    tuner->cbCancel(instance, NULL);
+    const uint8_t profile = (uint8_t)atol(args);
+
+    if (tuner->driver.setDxProfile(profile))
+    {
+        tuner->feedback(FMDX_TUNER_PROTOCOL_PROFILE, profile);
+        tuner->emitDspState();
+        return true;
+    }
+
+    return false;
+}
+
+bool
+Tuner::cbDspLab(Controller *instance,
+                const char *args)
+{
+    Tuner *tuner = (Tuner*)instance;
+    tuner->cbCancel(instance, NULL);
+
+    if (args[0] == '\0' || args[0] == 'q')
+    {
+        return tuner->emitDspState();
+    }
+
+    bool ok = false;
+    switch (args[0])
+    {
+        case 'p':
+        {
+            /* Jp<adj>,<low>,<nomBwKhz>,<attack> */
+            char *p1 = NULL;
+            char *p2 = NULL;
+            char *p3 = NULL;
+            const uint16_t adj = (uint16_t)strtol(args + 1, &p1, 10);
+            if (p1 && *p1 == ',')
+            {
+                const uint16_t low = (uint16_t)strtol(p1 + 1, &p2, 10);
+                if (p2 && *p2 == ',')
+                {
+                    const uint16_t nom = (uint16_t)strtol(p2 + 1, &p3, 10);
+                    if (p3 && *p3 == ',')
+                    {
+                        const uint16_t atk = (uint16_t)atol(p3 + 1);
+                        ok = tuner->driver.setPacs(adj, low, nom, atk);
+                    }
+                }
+            }
+            break;
+        }
+
+        case 'm':
+            ok = tuner->driver.setBandwidthModBoost((uint16_t)atol(args + 1));
+            break;
+
+        case 's':
+            ok = tuner->driver.setSoftMuteMode((uint8_t)atol(args + 1));
+            break;
+
+        case 'h':
+            ok = tuner->driver.setHighCutMode((uint8_t)atol(args + 1));
+            break;
+
+        case 'f':
+            ok = tuner->driver.setHighCutOptions((uint8_t)atol(args + 1));
+            break;
+
+        case 'l':
+            ok = tuner->driver.setLowCutFix((uint16_t)atol(args + 1));
+            break;
+
+        case 'b':
+            ok = tuner->driver.setStHiBlend(atol(args + 1) != 0);
+            break;
+
+        case 'r':
+            ok = tuner->driver.setRdsFirstPi(atol(args + 1) != 0);
+            break;
+
+        default:
+            return false;
+    }
+
+    if (ok)
+    {
+        tuner->emitDspState();
+    }
+    return ok;
 }
 
 void

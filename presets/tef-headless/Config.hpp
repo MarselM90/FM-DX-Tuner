@@ -16,7 +16,7 @@
 
 /* I2C pull-ups in Arduino AVR driver */
 /* Enable only on Arduino boards modified to 3.3V operation
-   For 5V boards use external 10 kΩ pull-ups from SDA and SCL to 3.3V */
+   For 5V boards use external 10 kÎ© pull-ups from SDA and SCL to 3.3V */
 #define TUNER_AVR_PULLUP false
 
 /* Legacy RDS message (R) in the communication protocol */
@@ -24,7 +24,7 @@
    contains the first block (PI code), which is useful for direct
    passthrough to RDS Spy. When using the legacy message, the first block
    is reconstructed from the buffered PI code message (P) for RDS Spy. */
-#define TUNER_LEGACY_RDS_MSG true
+#define TUNER_LEGACY_RDS_MSG false
 /* ----------------------------------------------------------------------- */
 
 
@@ -42,6 +42,11 @@
 #define STM32_USB_ENABLED true
 
 #define STM32_USE_INTERNAL_CLOCK false
+
+/* TEF668X Headless USB Tuner v1.1 uses I2C1 on PB8 (SCL) / PB9 (SDA)
+   (Generic STM32F072CBTx defaults to PB6/PB7 which are Antenna/RDS DAVN!) */
+#define TUNER_I2C_SCL PB8
+#define TUNER_I2C_SDA PB9
 /* ----------------------------------------------------------------------- */
 
 

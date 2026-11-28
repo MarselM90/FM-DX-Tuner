@@ -30,6 +30,10 @@ I2cWire::I2cWire(uint8_t _address) : address(_address >> 1)
 void
 I2cWire::init(void)
 {
+#if defined(ARDUINO_ARCH_STM32) && defined(TUNER_I2C_SDA) && defined(TUNER_I2C_SCL)
+    Wire.setSDA(TUNER_I2C_SDA);
+    Wire.setSCL(TUNER_I2C_SCL);
+#endif
     Wire.begin();
     Wire.setClock(TUNER_I2C_CLOCK);
 #ifdef ARDUINO_ARCH_ESP32
